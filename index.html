@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trip Reel: make a travel map video</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@500;700&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#e7eef0;--panel:#fff;--ink:#12323f;--line:#b9cbd1;--sea:#146c7c;--pin:#d9402b}
+@media(prefers-color-scheme:dark){:root{--bg:#0d222b;--panel:#153240;--ink:#e6f1f3;--line:#31586a;--sea:#48b5c4;--pin:#ff735c;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px Figtree,system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:16px;display:grid;gap:24px;grid-template-columns:minmax(0,1fr) minmax(0,400px)}
+@media(max-width:760px){main{grid-template-columns:minmax(0,1fr)}}
+h1{font:700 2.2rem Fraunces,serif;margin:0 0 4px}h2{font:500 1.2rem Fraunces,serif;margin:24px 0 8px}
+input,select,button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px;max-width:100%}
+button{cursor:pointer;font-weight:600}button:disabled{opacity:.5}:focus-visible{outline:3px solid var(--sea)}
+#q,#title{width:100%}#hits button{display:block;width:100%;text-align:left;border-radius:0}
+ol{padding:0;list-style:none}li{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;padding:8px 0;border-bottom:1px dashed var(--line)}
+li div{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}li input,li select{padding:5px}
+.grip{cursor:grab;touch-action:none;font-size:1.4rem;user-select:none}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row label{flex:1;min-width:120px}.row select{width:100%}
+canvas{display:block;max-width:100%;max-height:70vh;margin:0 auto 12px;border:1px solid var(--line)}
+aside{position:sticky;top:12px;align-self:start}@media(max-width:760px){aside{position:static}}
+#make{background:var(--pin);color:#fff;border:0}
+</style></head><body>
+<main>
+<section>
+<h1>Trip Reel</h1><p>Add the places you visited and get a map video of your journey.</p>
+<input id="title" value="My 2026 Travel Journal" aria-label="Video title">
+<h2>Places</h2>
+<input id="q" placeholder="Type a place, like Kandy" autocomplete="off" aria-label="Add a place">
+<div id="hits"></div><ol id="list"></ol>
+<h2>Look and sound</h2>
+<div class="row">
+<label>Map style<select id="style"><option value="vintage">Vintage journal</option><option value="dark">Dark modern</option><option value="bright">Clean bright</option><option value="earth">Green earth</option></select></label>
+<label>Video size<select id="size"><option value="1080x1920">Vertical 9:16</option><option value="1080x1080">Square 1:1</option><option value="1920x1080">Wide 16:9</option></select></label>
+<label>Speed<select id="speed"><option value=".7">Slow</option><option value="1" selected>Normal</option><option value="1.6">Fast</option></select></label>
+<label>Music<select id="music"><option value="">Silent</option><option value="calm">Calm clip</option><option value="happy">Happy clip</option><option value="road">Road trip clip</option><option value="file">From my device</option></select></label>
+</div>
+<p><input id="file" type="file" accept="audio/*" hidden></p>
+<small>Place search by Photon, data © OpenStreetMap contributors. Map shapes from Natural Earth.</small>
+</section>
+<aside>
+<canvas id="c" width="1080" height="1920"></canvas>
+<p id="msg" role="status">Loading the map…</p>
+<div class="row"><button id="preview">Preview</button><button id="make">Create video</button><button id="stop" disabled>Stop</button></div>
+<p><a id="dl" hidden>Download video</a></p>
+</aside>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),x=cv.getContext('2d');
+const STYLES={vintage:['#c9d3bf','#ead9ac','#6b543a','#a83224','#f3e6c4','#3b2a1a'],dark:['#0e1b2a','#22384d','#55758f','#ffb238','#17283a','#eef4f8'],bright:['#bfe3f5','#fffdf6','#8aa9b8','#e8453c','#ffffff','#17323f'],earth:['#1d4e6b','#6f9a5b','#d8e2b8','#ffdd55','#f4f1df','#203a24']};
+const ICONS={car:'🚗',train:'🚆',boat:'⛵',plane:'✈️',walk:'🚶'};
+let stops=[],land=null,anim=0,rec=null,audio=null,src=null,url=null,busy=false;
+const merc=a=>Math.log(Math.tan(Math.PI/4+Math.max(-80,Math.min(80,a))*Math.PI/360))*180/Math.PI;
+
+fetch('https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-10m.json').then(r=>r.json()).then(t=>{
+ const p=new Path2D();
+ for(const f of topojson.feature(t,t.objects.countries).features){
+  const g=f.geometry;if(!g)continue;
+  for(const poly of g.type==='Polygon'?[g.coordinates]:g.coordinates)for(const ring of poly){
+   ring.forEach(([lo,la],i)=>i&&Math.abs(lo-ring[i-1][0])<180?p.lineTo(lo,-merc(la)):p.moveTo(lo,-merc(la)));
+  }
+ }
+ land=p;$('msg').textContent='Add at least two places.';still();
+}).catch(()=>$('msg').textContent='The map did not load. Check your connection and reload.');
+
+let timer,query=0;
+$('q').oninput=()=>{clearTimeout(timer);const q=$('q').value.trim(),n=++query;$('hits').replaceChildren();if(q.length<2)return;
+ timer=setTimeout(async()=>{try{
+  const d=await(await fetch('https://photon.komoot.io/api/?limit=5&lang=en&q='+encodeURIComponent(q))).json();
+  if(n!==query)return;
+  $('hits').replaceChildren(...d.features.map(f=>{const p=f.properties,b=document.createElement('button');
+   b.textContent=[p.name,p.city,p.state,p.country].filter((v,i,a)=>v&&a.indexOf(v)===i).join(', ');
+   b.onclick=()=>{stops.push({name:p.name,country:p.country||'',lon:f.geometry.coordinates[0],lat:f.geometry.coordinates[1],date:'',by:'car'});$('q').value='';$('hits').replaceChildren();query++;draw();$('q').focus()};return b}));
+  if(!d.features.length)$('hits').textContent='No match. Try another spelling.';
+ }catch{$('hits').textContent='Search is not responding. Try again shortly.'}},400)};
+$('q').onkeydown=e=>{if(e.key==='Enter')$('hits').querySelector('button')?.click()};
+
+function el(tag,props){return Object.assign(document.createElement(tag),props)}
+function draw(){
+ $('list').replaceChildren(...stops.map((s,i)=>{
+  const li=el('li'),grip=el('span',{className:'grip',textContent:'≡',title:'Drag to move'}),mid=el('span'),tools=el('div');
+  const name=el('input',{value:s.name,ariaLabel:'Place name'});name.oninput=()=>{s.name=name.value;still()};
+  const date=el('input',{type:'date',value:s.date,ariaLabel:'Visit date (optional)'});date.onchange=()=>{s.date=date.value;still()};
+  const by=el('select',{ariaLabel:'Travel by'});for(const k in ICONS)by.add(new Option(ICONS[k]+' '+k,k));by.value=s.by;by.onchange=()=>s.by=by.value;
+  const up=el('button',{textContent:'↑',ariaLabel:'Move up'});up.onclick=()=>move(i,i-1);
+  const down=el('button',{textContent:'↓',ariaLabel:'Move down'});down.onclick=()=>move(i,i+1);
+  const del=el('button',{textContent:'✕',ariaLabel:'Remove'});del.onclick=()=>{stops.splice(i,1);draw()};
+  tools.append(date,by,up,down);mid.append(name,tools);li.append(grip,mid,del);
+  grip.onpointerdown=e=>{e.preventDefault();addEventListener('pointerup',ev=>{const t=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('#list li');if(t)move(i,[...$('list').children].indexOf(t))},{once:true})};
+  return li}));
+ still();
+}
+function move(a,b){if(busy||b<0||b>=stops.length)return;stops.splice(b,0,...stops.splice(a,1));draw()}
+
+function points(){let last=null;return stops.map(s=>{let lon=s.lon;if(last!==null)lon+=360*Math.round((last-lon)/360);last=lon;return{...s,x:lon,y:merc(s.lat)}})}
+function view(P,i){const d=[P[i-1],P[i+1]].filter(Boolean).map(q=>Math.hypot(q.x-P[i].x,q.y-P[i].y)).filter(v=>v>.001);return{x:P[i].x,y:P[i].y,w:Math.max(.6,Math.min(30,d.length?Math.min(...d)*2.5:3))}}
+function overview(P){const xs=P.map(p=>p.x),ys=P.map(p=>p.y),a=Math.min(...xs),b=Math.max(...xs),c=Math.min(...ys),d=Math.max(...ys);return{x:(a+b)/2,y:(c+d)/2,w:Math.max(2,(b-a)*1.4,(d-c)*1.4*cv.width/cv.height)}}
+function fit(text,px,py,size,max,font='Fraunces'){x.font=`700 ${size}px ${font}`;const m=x.measureText(text).width;if(m>max)x.font=`700 ${size*max/m}px ${font}`;x.fillText(text,px,py)}
+
+function paint(P,v,done,leg,u,label,sub){
+ const [sea,ground,edge,pin,card,ink]=STYLES[$('style').value],W=cv.width,H=cv.height,s=Math.min(W,H)/1080,k=W/v.w;
+ const X=p=>(p.x-v.x)*k+W/2,Y=p=>H*.47-(p.y-v.y)*k;
+ x.fillStyle=sea;x.fillRect(0,0,W,H);
+ if(land)for(const off of[-360,0,360]){x.save();x.translate(W/2+(off-v.x)*k,H*.47+v.y*k);x.scale(k,k);x.fillStyle=ground;x.fill(land,'evenodd');x.strokeStyle=edge;x.lineWidth=2*s/k;x.stroke(land);x.restore()}
+ x.strokeStyle=pin;x.lineWidth=5*s;x.setLineDash([16*s,12*s]);x.beginPath();
+ for(let i=1;i<=done;i++){x.moveTo(X(P[i-1]),Y(P[i-1]));x.lineTo(X(P[i]),Y(P[i]))}
+ let now=null;
+ if(leg){const a=P[leg-1],b=P[leg];now={x:a.x+(b.x-a.x)*u,y:a.y+(b.y-a.y)*u};x.moveTo(X(a),Y(a));x.lineTo(X(now),Y(now))}
+ x.stroke();x.setLineDash([]);
+ x.textAlign='center';x.textBaseline='middle';
+ for(let i=0;i<=done&&i<P.length;i++){x.fillStyle=pin;x.strokeStyle=card;x.lineWidth=4*s;x.beginPath();x.arc(X(P[i]),Y(P[i]),(i===done&&!leg?20:11)*s,0,7);x.fill();x.stroke()}
+ if(now){const a=P[leg-1],b=P[leg],by=b.by;x.save();x.translate(X(now),Y(now));
+  if(by==='plane')x.rotate(Math.atan2(Y(b)-Y(a),X(b)-X(a))+Math.PI/4);else if(b.x>a.x)x.scale(-1,1);
+  x.fillStyle=ink;x.font=`${80*s}px sans-serif`;x.fillText(ICONS[by],0,0);x.restore()}
+ const box=(top,h)=>{x.fillStyle=card;x.fillRect(W*.07,top,W*.86,h);x.strokeStyle=ink;x.lineWidth=3*s;x.strokeRect(W*.07+12*s,top+12*s,W*.86-24*s,h-24*s);x.fillStyle=ink};
+ box(50*s,150*s);fit($('title').value,W/2,125*s,66*s,W*.76);
+ if(label){const top=H-290*s;box(top,230*s);fit(label,W/2,top+(sub?95:115)*s,80*s,W*.76);if(sub)fit(sub,W/2,top+167*s,42*s,W*.76,'Figtree')}
+}
+const nice=d=>d?new Date(d+'T00:00').toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'}):'';
+const sub=p=>nice(p.date)||p.country;
+function still(){if(busy)return;[cv.width,cv.height]=$('size').value.split('x').map(Number);const P=points();
+ if(!P.length)return paint([],{x:80,y:12,w:40},-1,0,0,'','');
+ paint(P,overview(P),P.length-1,0,0,P.length+(P.length>1?' places':' place'),'')}
+for(const id of['title','style','size'])$(id).oninput=still;
+$('music').onchange=()=>{if($('music').value==='file')$('file').click();$('file').parentNode.firstChild.hidden=$('music').value!=='file'};
+
+const ease=t=>t*t*(3-2*t);
+function frame(P,t){
+ const sp=+$('speed').value,intro=2,mv=1.5/sp,hold=.9/sp,step=mv+hold,n=P.length;
+ const mix=(a,b,u,far)=>{const e=ease(u),d=Math.hypot(b.x-a.x,b.y-a.y);return{x:a.x+(b.x-a.x)*e,y:a.y+(b.y-a.y)*e,w:a.w*(b.w/a.w)**e+(far?Math.max(0,d*1.2-Math.max(a.w,b.w)*.3)*Math.sin(Math.PI*u):0)}};
+ if(t<intro){paint(P,mix(overview(P),view(P,0),Math.max(0,t-1)),0,0,0,P[0].name,sub(P[0]));return false}
+ t-=intro;const i=Math.floor(t/step)+1;
+ if(i<n){const u=Math.min(1,(t%step)/mv),arrived=u===1,p=P[arrived?i:i-1];
+  paint(P,mix(view(P,i-1),view(P,i),u,true),arrived?i:i-1,arrived?0:i,ease(u),p.name,sub(p));return false}
+ t-=(n-1)*step;paint(P,mix(view(P,n-1),overview(P),Math.min(1,t/1.5)),n-1,0,0,n+' places',[...new Set(P.map(p=>p.country))].filter(Boolean).join(', '));
+ return t>4;
+}
+
+async function soundtrack(ac){
+ const kind=$('music').value;if(!kind)return null;
+ if(kind==='file'){const f=$('file').files[0];if(!f)throw Error('Choose a music file first.');return ac.decodeAudioData(await f.arrayBuffer())}
+ const [beat,notes,wave]={calm:[.6,[0,4,7,11,12,11,7,4,-3,0,4,7,9,7,4,0],'sine'],happy:[.28,[0,4,7,12,9,7,4,7,5,9,12,17,7,11,14,11],'triangle'],road:[.34,[-5,2,7,2,-5,2,9,2,0,7,12,7,-2,5,10,5],'triangle']}[kind];
+ const off=new OfflineAudioContext(1,Math.ceil(44100*beat*notes.length),44100);
+ notes.forEach((n,i)=>{const o=off.createOscillator(),g=off.createGain(),at=i*beat;o.type=wave;o.frequency.value=261.63*2**(n/12);
+  g.gain.setValueAtTime(0,at);g.gain.linearRampToValueAtTime(.25,at+.02);g.gain.exponentialRampToValueAtTime(.001,at+beat);o.connect(g).connect(off.destination);o.start(at);o.stop(at+beat)});
+ return off.startRendering();
+}
+function lock(on){busy=on;document.querySelectorAll('input,select,button').forEach(e=>e.disabled=on);$('stop').disabled=!on}
+function end(cancel){cancelAnimationFrame(anim);src?.stop();src=null;audio?.close();audio=null;
+ if(rec){rec.cancel=cancel;rec.stop();rec=null}lock(false);$('msg').textContent=cancel?'Stopped.':'Done.';if(cancel)still()}
+async function play(record){
+ if(!land)return;if(stops.length<2){$('msg').textContent='Add at least two places.';return}
+ if(record&&!window.MediaRecorder){$('msg').textContent='This browser cannot record video. Try Chrome or Safari.';return}
+ lock(true);$('dl').hidden=true;
+ try{
+  audio=new AudioContext();await audio.resume();const buf=await soundtrack(audio);
+  [cv.width,cv.height]=$('size').value.split('x').map(Number);await document.fonts.ready;
+  const P=points();frame(P,0);
+  const dest=audio.createMediaStreamDestination();
+  if(buf){src=audio.createBufferSource();src.buffer=buf;src.loop=true;src.connect(dest);if(!record)src.connect(audio.destination)}
+  if(record){
+   const stream=cv.captureStream(30);if(buf)stream.addTrack(dest.stream.getAudioTracks()[0]);
+   const type=['video/mp4;codecs=avc1.64002A,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+   const r=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:8e6}),parts=[];
+   r.ondataavailable=e=>parts.push(e.data);
+   r.onstop=()=>{if(r.cancel)return;const blob=new Blob(parts,{type:r.mimeType});if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);
+    const ext=blob.type.includes('mp4')?'mp4':'webm';Object.assign($('dl'),{href:url,download:'trip.'+ext,hidden:false,textContent:'Download video ('+ext.toUpperCase()+')'})};
+   r.start(1000);rec=r;
+  }
+  src?.start();$('msg').textContent=record?'Recording. Keep this tab open and visible.':'Playing preview.';
+  const t0=performance.now(),tick=now=>{if(frame(P,Math.max(0,now-t0)/1000))end(false);else anim=requestAnimationFrame(tick)};
+  anim=requestAnimationFrame(tick);
+ }catch(e){end(true);$('msg').textContent=e.message||'That music file could not be read.'}
+}
+$('preview').onclick=()=>play(false);$('make').onclick=()=>play(true);$('stop').onclick=()=>end(true);
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&rec){end(true);$('msg').textContent='Recording stopped because the tab was hidden. Create again.'}});
+</script>
+</body></html>
