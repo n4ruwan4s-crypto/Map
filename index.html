@@ -50,7 +50,7 @@ aside{position:sticky;top:12px;align-self:start}@media(max-width:760px){aside{po
 <script>
 const $=id=>document.getElementById(id),cv=$('c'),x=cv.getContext('2d');
 const STYLES={vintage:['#c9d3bf','#ead9ac','#6b543a','#a83224','#f3e6c4','#3b2a1a'],dark:['#0e1b2a','#22384d','#55758f','#ffb238','#17283a','#eef4f8'],bright:['#bfe3f5','#fffdf6','#8aa9b8','#e8453c','#ffffff','#17323f'],earth:['#1d4e6b','#6f9a5b','#d8e2b8','#ffdd55','#f4f1df','#203a24']};
-const ICONS={car:'🚗',train:'🚆',boat:'⛵',plane:'✈️',walk:'🚶'};
+const ICONS={car:'🚗',bus:'🚌',train:'🚆',motorbike:'🏍️',bicycle:'🚲','tuk-tuk':'🛺',boat:'⛵',plane:'✈️',walk:'🚶'};
 let stops=[],land=null,anim=0,rec=null,audio=null,src=null,url=null,busy=false;
 const merc=a=>Math.log(Math.tan(Math.PI/4+Math.max(-80,Math.min(80,a))*Math.PI/360))*180/Math.PI;
 
