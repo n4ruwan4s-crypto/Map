@@ -46,6 +46,7 @@ aside{position:sticky;top:12px;align-self:start}@media(max-width:760px){aside{po
 </aside>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.2/build/mp4-muxer.js"></script>
 <script>
 const $=id=>document.getElementById(id),cv=$('c'),x=cv.getContext('2d');
 const STYLES={vintage:['#c9d3bf','#ead9ac','#6b543a','#a83224','#f3e6c4','#3b2a1a'],dark:['#0e1b2a','#22384d','#55758f','#ffb238','#17283a','#eef4f8'],bright:['#bfe3f5','#fffdf6','#8aa9b8','#e8453c','#ffffff','#17323f'],earth:['#1d4e6b','#6f9a5b','#d8e2b8','#ffdd55','#f4f1df','#203a24']};
@@ -53,16 +54,38 @@ const ICONS={car:'🚗',train:'🚆',boat:'⛵',plane:'✈️',walk:'🚶'};
 let stops=[],land=null,anim=0,rec=null,audio=null,src=null,url=null,busy=false;
 const merc=a=>Math.log(Math.tan(Math.PI/4+Math.max(-80,Math.min(80,a))*Math.PI/360))*180/Math.PI;
 
-fetch('https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-10m.json').then(r=>r.json()).then(t=>{
- const p=new Path2D();
- for(const f of topojson.feature(t,t.objects.countries).features){
-  const g=f.geometry;if(!g)continue;
+// The map is kept as separate shapes in two detail levels, so each frame draws only what is on screen
+function shapes(t){const out=[];
+ for(const f of topojson.feature(t,t.objects.countries).features){const g=f.geometry;if(!g)continue;
   for(const poly of g.type==='Polygon'?[g.coordinates]:g.coordinates)for(const ring of poly){
-   ring.forEach(([lo,la],i)=>i&&Math.abs(lo-ring[i-1][0])<180?p.lineTo(lo,-merc(la)):p.moveTo(lo,-merc(la)));
+   const pts=[];let a=1e9,b=-1e9,c=1e9,d=-1e9;
+   for(const[lo,la]of ring){const y=-merc(la);pts.push(lo,y);a=Math.min(a,lo);b=Math.max(b,lo);c=Math.min(c,y);d=Math.max(d,y)}
+   out.push({pts,a,b,c,d});
   }
  }
- land=p;$('msg').textContent='Add at least two places.';still();
-}).catch(()=>$('msg').textContent='The map did not load. Check your connection and reload.');
+ return out;
+}
+const atlas=n=>fetch(`https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-${n}.json`).then(r=>r.json()).then(shapes);
+let fine=null;
+atlas('50m').then(m=>{land=m;$('msg').textContent='Add at least two places.';still();atlas('10m').then(f=>{fine=f;still()}).catch(()=>{})})
+ .catch(()=>$('msg').textContent='The map did not load. Check your connection and reload.');
+
+function drawLand(v,k,W,H,s,ground,edge){
+ const set=fine&&v.w<7?fine:land,left=v.x-W/2/k,right=v.x+W/2/k,top=-v.y-H*.47/k,bottom=-v.y+H*.53/k,gap=1.6*s/k;
+ x.fillStyle=ground;x.strokeStyle=edge;x.lineWidth=2*s;x.lineJoin='round';
+ for(const off of[-360,0,360]){
+  const ox=W/2+(off-v.x)*k,oy=H*.47+v.y*k;
+  x.beginPath();
+  for(const r of set){
+   if(r.b+off<left||r.a+off>right||r.d<top||r.c>bottom||(r.b-r.a<gap&&r.d-r.c<gap))continue;
+   const p=r.pts;let lx=p[0],ly=p[1];x.moveTo(ox+lx*k,oy+ly*k);
+   for(let i=2;i<p.length;i+=2){const nx=p[i],ny=p[i+1];
+    if(Math.abs(nx-lx)>180)x.moveTo(ox+nx*k,oy+ny*k);else if(Math.abs(nx-lx)<gap&&Math.abs(ny-ly)<gap&&i<p.length-2)continue;else x.lineTo(ox+nx*k,oy+ny*k);
+    lx=nx;ly=ny}
+  }
+  x.fill('evenodd');x.stroke();
+ }
+}
 
 let timer,query=0;
 $('q').oninput=()=>{clearTimeout(timer);const q=$('q').value.trim(),n=++query;$('hits').replaceChildren();if(q.length<2)return;
@@ -102,7 +125,7 @@ function paint(P,v,done,leg,u,label,sub){
  const [sea,ground,edge,pin,card,ink]=STYLES[$('style').value],W=cv.width,H=cv.height,s=Math.min(W,H)/1080,k=W/v.w;
  const X=p=>(p.x-v.x)*k+W/2,Y=p=>H*.47-(p.y-v.y)*k;
  x.fillStyle=sea;x.fillRect(0,0,W,H);
- if(land)for(const off of[-360,0,360]){x.save();x.translate(W/2+(off-v.x)*k,H*.47+v.y*k);x.scale(k,k);x.fillStyle=ground;x.fill(land,'evenodd');x.strokeStyle=edge;x.lineWidth=2*s/k;x.stroke(land);x.restore()}
+ if(land)drawLand(v,k,W,H,s,ground,edge);
  x.strokeStyle=pin;x.lineWidth=5*s;x.setLineDash([16*s,12*s]);x.beginPath();
  for(let i=1;i<=done;i++){x.moveTo(X(P[i-1]),Y(P[i-1]));x.lineTo(X(P[i]),Y(P[i]))}
  let now=null;
@@ -149,10 +172,63 @@ async function soundtrack(ac){
 function lock(on){busy=on;document.querySelectorAll('input,select,button').forEach(e=>e.disabled=on);$('stop').disabled=!on}
 function end(cancel){cancelAnimationFrame(anim);src?.stop();src=null;audio?.close();audio=null;
  if(rec){rec.cancel=cancel;rec.stop();rec=null}lock(false);$('msg').textContent=cancel?'Stopped.':'Done.';if(cancel)still()}
+const tick0=()=>new Promise(r=>{const c=new MessageChannel();c.port1.onmessage=r;c.port2.postMessage(0)});
+let job=null;
+async function pick(Enc,list){for(const c of list){try{if((await Enc.isConfigSupported(c.config)).supported)return c}catch{}}return null}
+// Makes every frame in turn at exactly 30 per second, so a slow phone takes longer but the video stays smooth.
+// Returns false if this browser cannot do it, so that live recording is used instead.
+async function renderVideo(){
+ if(!window.VideoEncoder||!window.Mp4Muxer)return false;
+ [cv.width,cv.height]=$('size').value.split('x').map(Number);
+ const W=cv.width,H=cv.height,FPS=30,RATE=48000;
+ const video=await pick(VideoEncoder,['avc1.640028','avc1.4d0028','avc1.420028'].map(codec=>({config:{codec,width:W,height:H,bitrate:8e6,framerate:FPS}})));
+ if(!video)return false;
+ const kind=$('music').value;let sound=null,buf=null;
+ if(kind){if(!window.AudioEncoder)return false;
+  sound=await pick(AudioEncoder,[['mp4a.40.2','aac'],['opus','opus']].map(([codec,mux])=>({mux,config:{codec,sampleRate:RATE,numberOfChannels:2,bitrate:128000}})));
+  if(!sound)return false;
+  const ac=new AudioContext();try{buf=await soundtrack(ac)}finally{ac.close()}}
+ await document.fonts.ready;
+ const me=job={stop:false},P=points();
+ const muxer=new Mp4Muxer.Muxer({target:new Mp4Muxer.ArrayBufferTarget(),fastStart:'in-memory',video:{codec:'avc',width:W,height:H,frameRate:FPS},...(sound&&{audio:{codec:sound.mux,sampleRate:RATE,numberOfChannels:2}})});
+ let failed=null;
+ const venc=new VideoEncoder({output:(c,m)=>muxer.addVideoChunk(c,m),error:e=>failed=e});venc.configure(video.config);
+ let n=0,done=false;const sp=+$('speed').value,total=2+(P.length-1)*2.4/sp+4;
+ while(!done){
+  if(me.stop){venc.close();return true}
+  if(failed)throw failed;
+  done=frame(P,n/FPS);
+  const f=new VideoFrame(cv,{timestamp:Math.round(n*1e6/FPS),duration:Math.round(1e6/FPS)});venc.encode(f,{keyFrame:n%60===0});f.close();n++;
+  while(venc.encodeQueueSize>4&&!failed)await tick0();
+  if(n%10===0){$('msg').textContent=`Making video… ${Math.min(99,Math.round(n/FPS/total*100))}%. Keep this page open.`;await tick0()}
+ }
+ await venc.flush();venc.close();
+ if(sound){
+  // loop the clip to the length of the video, at 48 kHz stereo
+  const off=new OfflineAudioContext(2,Math.ceil(n/FPS*RATE),RATE),node=off.createBufferSource();node.buffer=buf;node.loop=true;node.connect(off.destination);node.start();
+  const mix=await off.startRendering();
+  const aenc=new AudioEncoder({output:(c,m)=>muxer.addAudioChunk(c,m),error:e=>failed=e});aenc.configure(sound.config);
+  for(let at=0;at<mix.length;at+=4800){const len=Math.min(4800,mix.length-at),data=new Float32Array(len*2);
+   data.set(mix.getChannelData(0).subarray(at,at+len));data.set(mix.getChannelData(1).subarray(at,at+len),len);
+   const a=new AudioData({format:'f32-planar',sampleRate:RATE,numberOfFrames:len,numberOfChannels:2,timestamp:Math.round(at*1e6/RATE),data});aenc.encode(a);a.close()}
+  await aenc.flush();aenc.close();
+ }
+ if(failed)throw failed;
+ if(me.stop)return true;
+ muxer.finalize();save(new Blob([muxer.target.buffer],{type:'video/mp4'}));
+ return true;
+}
+function save(blob){if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);const ext=blob.type.includes('mp4')?'mp4':'webm';
+ Object.assign($('dl'),{href:url,download:'trip.'+ext,hidden:false,textContent:'Download video ('+ext.toUpperCase()+')'})}
 async function play(record){
  if(!land)return;if(stops.length<2){$('msg').textContent='Add at least two places.';return}
- if(record&&!window.MediaRecorder){$('msg').textContent='This browser cannot record video. Try Chrome or Safari.';return}
  lock(true);$('dl').hidden=true;
+ if(record){
+  try{if(await renderVideo()){const stopped=job?.stop;job=null;lock(false);$('msg').textContent=stopped?'Stopped.':'Done.';if(stopped)still();return}}
+  catch(e){console.warn(e)}
+  job=null;
+  if(!window.MediaRecorder){lock(false);$('msg').textContent='This browser cannot record video. Try Chrome or Safari.';return}
+ }
  try{
   audio=new AudioContext();await audio.resume();const buf=await soundtrack(audio);
   [cv.width,cv.height]=$('size').value.split('x').map(Number);await document.fonts.ready;
@@ -164,8 +240,7 @@ async function play(record){
    const type=['video/mp4;codecs=avc1.64002A,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
    const r=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:8e6}),parts=[];
    r.ondataavailable=e=>parts.push(e.data);
-   r.onstop=()=>{if(r.cancel)return;const blob=new Blob(parts,{type:r.mimeType});if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);
-    const ext=blob.type.includes('mp4')?'mp4':'webm';Object.assign($('dl'),{href:url,download:'trip.'+ext,hidden:false,textContent:'Download video ('+ext.toUpperCase()+')'})};
+   r.onstop=()=>{if(!r.cancel)save(new Blob(parts,{type:r.mimeType}))};
    r.start(1000);rec=r;
   }
   src?.start();$('msg').textContent=record?'Recording. Keep this tab open and visible.':'Playing preview.';
@@ -173,7 +248,7 @@ async function play(record){
   anim=requestAnimationFrame(tick);
  }catch(e){end(true);$('msg').textContent=e.message||'That music file could not be read.'}
 }
-$('preview').onclick=()=>play(false);$('make').onclick=()=>play(true);$('stop').onclick=()=>end(true);
+$('preview').onclick=()=>play(false);$('make').onclick=()=>play(true);$('stop').onclick=()=>{if(job)job.stop=true;else end(true)};
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&rec){end(true);$('msg').textContent='Recording stopped because the tab was hidden. Create again.'}});
 </script>
 </body></html>
@@ -186,4 +261,3 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden&&rec){end(t
     Made with ❤️ and code by Ru1
   </a>
 </footer>
-
